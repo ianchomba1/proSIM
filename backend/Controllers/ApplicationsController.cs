@@ -31,11 +31,13 @@ namespace ProSim.Api.Controllers
 
         private readonly ProSimDbContext _context;
         private readonly IMemoryCache _cache;
+        private readonly Services.AuditLog _audit;
 
-        public ApplicationsController(ProSimDbContext context, IMemoryCache cache)
+        public ApplicationsController(ProSimDbContext context, IMemoryCache cache, Services.AuditLog audit)
         {
             _context = context;
             _cache = cache;
+            _audit = audit;
         }
 
         [HttpGet]
@@ -165,7 +167,7 @@ namespace ProSim.Api.Controllers
                 ApplicantIdVerifiedAt = verified.VerifiedAt,
                 ApplicantDateOfBirth = dto.DateOfBirth?.Trim(),
                 ApplicantDepartment = dto.Department.Trim(),
-                ApplicantContactPhone = dto.ContactPhone.Trim(),
+                ApplicantContactPhone = string.IsNullOrWhiteSpace(dto.ContactPhone) ? employee.Phone : dto.ContactPhone.Trim(),
                 CreatedAt = now,
                 UpdatedAt = now
             };
@@ -293,7 +295,12 @@ namespace ProSim.Api.Controllers
             app.Remarks = string.IsNullOrWhiteSpace(dto.Remarks) ? null : dto.Remarks.Trim();
             app.UpdatedAt = now;
 
-            await _context.SaveChangesAsync();   // one transaction: SIM card, subscriber and application together
+            await _audit.RecordAsync(dto.ReviewerUserId, Services.AuditLog.Actions.ApplicationApproved, "Application",
+                app.ApplicationId.ToString(), subscriber.FullName,
+                $"Approved the SIM application of {subscriber.FullName} and issued SIM {sim.Iccid} ({sim.Phone}).",
+                app.Remarks, new { simCardId = sim.SimCardId, sim.Iccid, sim.Phone, staffNumber = employee?.StaffNumber });
+
+            await _context.SaveChangesAsync();   // one transaction: SIM card, subscriber, application and audit entry
 
             var saved = await _context.RegistrationApplications.AsNoTracking()
                 .Include(a => a.Subscriber).Include(a => a.SimCard).Include(a => a.Reviewer)
@@ -341,6 +348,10 @@ namespace ProSim.Api.Controllers
                 if (employee.SimStatus != Employee.Approved)
                     employee.SetSimStatus(Employee.Rejected, app.ApplicationId, now);
             }
+            var applicant = app.ApplicantFullName ?? employee?.FullName ?? "the applicant";
+            await _audit.RecordAsync(dto.ReviewerUserId, Services.AuditLog.Actions.ApplicationRejected, "Application",
+                app.ApplicationId.ToString(), applicant, $"Rejected the SIM application of {applicant}.", app.Remarks,
+                new { staffNumber = employee?.StaffNumber ?? app.ApplicantInstitutionalId });
             await _context.SaveChangesAsync();
 
             return Ok(new { success = true, message = "Application rejected." });

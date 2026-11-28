@@ -114,7 +114,7 @@ export interface SubmitApplicationData {
   institutionalId: string;
   dateOfBirth?: string;
   department: string;
-  contactPhone: string;
+  contactPhone?: string;
   userEmail?: string;
   iccid?: string;
   nationalIdNumber: string;

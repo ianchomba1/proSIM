@@ -24,17 +24,18 @@ import { EmployeesView } from './employees/EmployeesView';
 import { SimCardsView } from './simCards/SimCardsView';
 import { AnalyticsView } from './analytics/AnalyticsView';
 import { DashboardHome } from './dashboard/DashboardHome';
+import { AuditLogView } from './audit/AuditLogView';
 
 /** Page names shown in the phone top bar. */
 const SECTION_LABELS: Record<string, string> = {
   dashboard: 'Dashboard', inventory: 'SIM Cards', employees: 'Employees', applications: 'Applications',
   alerts: 'Misuse Alerts', import: 'Data Import', analytics: 'Analytics',
-  settings: 'System Settings', network: 'Network Config', security: 'Security Audit',
+  settings: 'System Settings', network: 'Network Config', audit: 'Audit Log',
 };
 
 /** Titles of the sections that are not built yet. */
 const SECTION_TITLES: Record<string, string> = {
-  settings: 'System Settings', network: 'Network Config', security: 'Security Audit',
+  settings: 'System Settings', network: 'Network Config',
 };
 
 interface DashboardViewProps {
@@ -432,11 +433,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </button>
 
           <button
-            onClick={() => setActiveNav('security')}
-            style={navItemStyle(activeNav === 'security')}
+            onClick={() => setActiveNav('audit')}
+            style={navItemStyle(activeNav === 'audit')}
           >
-            <ShieldCheck size={17} color="var(--text-muted)" />
-            <span>Security Audit</span>
+            <ShieldCheck size={17} color={activeNav === 'audit' ? 'var(--accent-green)' : 'var(--text-muted)'} />
+            <span>Audit Log</span>
           </button>
         </nav>
 
@@ -522,6 +523,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       ) : activeNav === 'analytics' ? (
         <main style={mainStyle}>
           <AnalyticsView />
+        </main>
+      ) : activeNav === 'audit' ? (
+        <main style={mainStyle}>
+          <AuditLogView />
         </main>
       ) : (
         <main style={mainStyle}>

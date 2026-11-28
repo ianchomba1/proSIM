@@ -22,12 +22,15 @@ namespace ProSim.Api.Controllers
         private readonly ProSimDbContext _db;
         private readonly MisuseScoringService _scoring;
         private readonly ILogger<CdrImportsController> _logger;
+        private readonly AuditLog _audit;
 
-        public CdrImportsController(ProSimDbContext db, MisuseScoringService scoring, ILogger<CdrImportsController> logger)
+        public CdrImportsController(ProSimDbContext db, MisuseScoringService scoring, ILogger<CdrImportsController> logger,
+            AuditLog audit)
         {
             _db = db;
             _scoring = scoring;
             _logger = logger;
+            _audit = audit;
         }
 
         public record ImportDto(Guid ImportId, DateTime ImportedAt, string? ImportedByName, string Mode, string DailyFileName,
@@ -84,6 +87,11 @@ namespace ProSim.Api.Controllers
                 Warnings = JsonSerializer.Serialize(result.Warnings),
             };
             _db.CdrImports.Add(record);
+            await _audit.RecordAsync(importedBy, AuditLog.Actions.CdrImported, "CdrImport", record.ImportId.ToString(),
+                $"{record.DateFrom:yyyy-MM-dd} to {record.DateTo:yyyy-MM-dd}",
+                $"Imported usage data ({record.Mode.ToLowerInvariant()}) for {record.Sims:N0} SIMs, {record.DateFrom:d MMM yyyy} to {record.DateTo:d MMM yyyy}: " +
+                $"{record.SimDaysAdded:N0} SIM-days added, {record.SimDaysUpdated:N0} updated, {record.Events:N0} calls/SMS.",
+                details: new { record.DailyFileName, record.EventsFileName, record.Mode, scoreAfter }, ct: ct);
             await _db.SaveChangesAsync(ct);
             _logger.LogInformation("CDR import {Mode}: {Days} SIM-days, {Events} calls/SMS, {From}..{To}",
                 record.Mode, record.SimDays, record.Events, record.DateFrom, record.DateTo);

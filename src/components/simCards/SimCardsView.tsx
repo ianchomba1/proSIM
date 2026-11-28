@@ -1,15 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Ban, CircleAlert, CircleCheck, CirclePause, Clock, Download, FileSpreadsheet, FileUp, LoaderCircle, Package, Plus,
-  RefreshCw, Search, Trash2, TriangleAlert, Upload, X,
+  RefreshCw, RotateCcw, Search, Trash2, TriangleAlert, Upload, X,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import {
   SIM_CSV_COLUMNS, SIM_CSV_TEMPLATE, SimCardApiError, addSimCard, fetchSimCards, importSimCards, removeSimCard,
-  type SimCardItem, type SimImportResult,
+  type SimCardItem, type SimImportResult, type SimStatusAction,
 } from '../../services/simCardsApi';
 import { C, buttonStyle, cardStyle, selectStyle } from '../misuse/misuseTheme';
 import { Modal } from '../common/Modal';
+import { SimStatusDialog } from './SimStatusDialog';
 
 interface Props {
   /** users.id of the signed-in administrator, recorded as the one adding stock. */
@@ -22,6 +23,7 @@ const inputStyle: React.CSSProperties = {
 };
 const labelStyle: React.CSSProperties = { fontSize: '12.5px', fontWeight: 600, color: C.textSoft, display: 'block', marginBottom: '6px' };
 const hintStyle: React.CSSProperties = { fontSize: '12px', color: C.faint, marginTop: '4px' };
+const iconButton: React.CSSProperties = { background: 'none', border: 'none', color: C.muted, cursor: 'pointer', padding: '2px 4px' };
 
 type Tab = 'All' | 'InStock' | 'Active' | 'Suspended' | 'Deactivated';
 const STATUS: Record<string, { label: string; color: string; Icon: LucideIcon }> = {
@@ -53,7 +55,9 @@ export const SimCardsView: React.FC<Props> = ({ adminId }) => {
   const [refreshKey, setRefreshKey] = useState(0);
   const [tab, setTab] = useState<Tab>('All');
   const [search, setSearch] = useState('');
-  const [dialog, setDialog] = useState<'add' | 'import' | { remove: SimCardItem } | null>(null);
+  const [dialog, setDialog] = useState<
+    'add' | 'import' | { remove: SimCardItem } | { sim: SimCardItem; action: SimStatusAction } | null
+  >(null);
   const [banner, setBanner] = useState('');
 
   useEffect(() => {
@@ -199,11 +203,29 @@ export const SimCardsView: React.FC<Props> = ({ adminId }) => {
                       </>
                     ) : <span style={{ color: C.faint }}>—</span>}
                   </td>
-                  <td style={{ ...td, textAlign: 'right' }}>
+                  <td style={{ ...td, textAlign: 'right', whiteSpace: 'nowrap' }}>
                     {s.status === 'InStock' && !s.assignedTo && (
                       <button onClick={() => setDialog({ remove: s })} aria-label={`Remove SIM ${s.iccid}`} title="Remove from stock"
-                        style={{ background: 'none', border: 'none', color: C.muted, cursor: 'pointer', padding: '2px' }}>
+                        style={iconButton}>
                         <Trash2 size={16} />
+                      </button>
+                    )}
+                    {displayStatus(s) === 'Active' && (
+                      <button onClick={() => setDialog({ sim: s, action: 'Suspended' })} aria-label={`Suspend SIM ${s.phone}`} title="Suspend"
+                        style={iconButton}>
+                        <CirclePause size={16} />
+                      </button>
+                    )}
+                    {s.status === 'Suspended' && (
+                      <button onClick={() => setDialog({ sim: s, action: 'Active' })} aria-label={`Reactivate SIM ${s.phone}`} title="Reactivate"
+                        style={iconButton}>
+                        <RotateCcw size={16} />
+                      </button>
+                    )}
+                    {(displayStatus(s) === 'Active' || s.status === 'Suspended') && (
+                      <button onClick={() => setDialog({ sim: s, action: 'Deactivated' })} aria-label={`Deactivate SIM ${s.phone}`} title="Deactivate"
+                        style={iconButton}>
+                        <Ban size={16} />
                       </button>
                     )}
                   </td>
@@ -216,7 +238,13 @@ export const SimCardsView: React.FC<Props> = ({ adminId }) => {
 
       {dialog === 'add' && <AddSimDialog adminId={adminId} onCancel={() => setDialog(null)} onDone={onDone} onAdded={() => setRefreshKey((k) => k + 1)} />}
       {dialog === 'import' && <ImportSimDialog adminId={adminId} onCancel={() => setDialog(null)} onDone={onDone} />}
-      {dialog && typeof dialog === 'object' && <RemoveSimDialog sim={dialog.remove} onCancel={() => setDialog(null)} onDone={onDone} />}
+      {dialog && typeof dialog === 'object' && 'remove' in dialog && (
+        <RemoveSimDialog sim={dialog.remove} adminId={adminId} onCancel={() => setDialog(null)} onDone={onDone} />
+      )}
+      {dialog && typeof dialog === 'object' && 'action' in dialog && (
+        <SimStatusDialog sim={{ simCardId: dialog.sim.simCardId, phone: dialog.sim.phone, iccid: dialog.sim.iccid, holder: dialog.sim.assignedTo }}
+          action={dialog.action} adminId={adminId} context="SIM Cards page" onCancel={() => setDialog(null)} onDone={onDone} />
+      )}
     </div>
   );
 };
@@ -455,7 +483,7 @@ const ImportSimDialog: React.FC<{ adminId?: string; onCancel: () => void; onDone
 
 /* ------------------------------------------------------------------ remove from stock */
 
-const RemoveSimDialog: React.FC<{ sim: SimCardItem; onCancel: () => void; onDone: (message: string) => void }> = ({ sim, onCancel, onDone }) => {
+const RemoveSimDialog: React.FC<{ sim: SimCardItem; adminId?: string; onCancel: () => void; onDone: (message: string) => void }> = ({ sim, adminId, onCancel, onDone }) => {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -464,7 +492,7 @@ const RemoveSimDialog: React.FC<{ sim: SimCardItem; onCancel: () => void; onDone
     setBusy(true);
     setError('');
     try {
-      onDone((await removeSimCard(sim.simCardId)).message);
+      onDone((await removeSimCard(sim.simCardId, adminId)).message);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not remove the SIM card.');
       setBusy(false);

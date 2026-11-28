@@ -82,5 +82,19 @@ export function importSimCards(file: File, batchReference: string, addedBy?: str
   return send<SimImportResult>(`${API_BASE_URL}/simcards/import`, { method: 'POST', body: form });
 }
 
-export const removeSimCard = (id: string) =>
-  send<{ message: string }>(`${API_BASE_URL}/simcards/${id}`, { method: 'DELETE' });
+export const removeSimCard = (id: string, removedBy?: string) =>
+  send<{ message: string }>(`${API_BASE_URL}/simcards/${id}${removedBy ? `?removedBy=${encodeURIComponent(removedBy)}` : ''}`, { method: 'DELETE' });
+
+/** What an administrator can do to an issued SIM. Deactivation is final. */
+export type SimStatusAction = 'Suspended' | 'Deactivated' | 'Active';
+
+/**
+ * Suspend, deactivate or reactivate an issued SIM. A reason is required to suspend or deactivate.
+ * `context` (e.g. the misuse case) is stored with the audit entry.
+ */
+export const changeSimStatus = (id: string, status: SimStatusAction, reason: string, changedBy?: string, context?: string) =>
+  send<{ message: string; simCard: { simCardId: string; status: SimCardStatus } }>(`${API_BASE_URL}/simcards/${id}/status`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status, reason: reason.trim() || null, changedBy: changedBy || null, context: context || null }),
+  });

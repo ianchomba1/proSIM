@@ -1,9 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, CircleCheck, CircleX, LoaderCircle, RotateCcw, Info } from 'lucide-react';
+import { ArrowLeft, Ban, CircleCheck, CirclePause, CircleX, LoaderCircle, Package, RotateCcw, Info } from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
 import {
   fetchSimDetail, misuseTypeLabel, reviewAlerts,
   type AlertLevel, type MisuseCase, type ReviewStatus, type SimMisuseDetail,
 } from '../../services/misuseApi';
+import type { SimStatusAction } from '../../services/simCardsApi';
+import { actionLabel, fetchAuditLog, type AuditEntry } from '../../services/auditApi';
+import { SimStatusDialog } from '../simCards/SimStatusDialog';
 import { UsageChart } from './UsageChart';
 import { useIsMobile } from '../../hooks/useMediaQuery';
 import { LevelBadge, StatusBadge } from './MisuseBadges';
@@ -25,6 +29,17 @@ const MODEL_NAMES: Record<string, string> = {
   call_sms_isolation_forest: 'Call/SMS Isolation Forest',
 };
 
+// SIM card status, always shown as icon + label (same colours as the SIM Cards page)
+const SIM_STATUS: Record<string, { label: string; color: string; Icon: LucideIcon }> = {
+  InStock: { label: 'In stock', color: '#2563eb', Icon: Package },
+  Active: { label: 'Active', color: 'var(--accent-green)', Icon: CircleCheck },
+  Suspended: { label: 'Suspended', color: '#d97706', Icon: CirclePause },
+  Deactivated: { label: 'Deactivated', color: 'var(--danger)', Icon: Ban },
+};
+
+const formatWhen = (iso: string) =>
+  new Date(iso.endsWith('Z') || iso.includes('+') ? iso : `${iso}Z`).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' });
+
 export const MisuseCaseDetail: React.FC<Props> = ({ misuseCase, reviewerId, onBack, onReviewed }) => {
   const [detail, setDetail] = useState<SimMisuseDetail | null>(null);
   const [error, setError] = useState('');
@@ -34,6 +49,21 @@ export const MisuseCaseDetail: React.FC<Props> = ({ misuseCase, reviewerId, onBa
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState<ReviewStatus | null>(null);
   const [message, setMessage] = useState('');
+  const [simAction, setSimAction] = useState<SimStatusAction | null>(null);
+  const [simMessage, setSimMessage] = useState('');
+  const [history, setHistory] = useState<{ id: string; items: AuditEntry[] } | null>(null);
+
+  // Recent administrator actions on this SIM, from the audit log
+  const simCardId = detail?.simCardId ?? null;
+  useEffect(() => {
+    if (!simCardId) return;
+    let current = true;
+    fetchAuditLog({ entityType: 'SimCard', entityId: simCardId, pageSize: 5 })
+      .then((p) => { if (current) setHistory({ id: simCardId, items: p.items }); })
+      .catch(() => { if (current) setHistory({ id: simCardId, items: [] }); });
+    return () => { current = false; };
+  }, [simCardId, reloadKey]);
+  const simHistory = history && history.id === simCardId ? history.items : null;
 
   // State is only set when the request finishes; a newer request makes an older one's result ignored.
   useEffect(() => {
@@ -188,6 +218,7 @@ export const MisuseCaseDetail: React.FC<Props> = ({ misuseCase, reviewerId, onBa
           </div>
         </div>
 
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '20px', minWidth: 0 }}>
         {/* Review */}
         <div style={{ ...cardStyle, padding: '18px 20px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
           <div style={{ fontSize: '15px', fontWeight: 700, color: C.text }}>Review this case</div>
@@ -237,7 +268,95 @@ export const MisuseCaseDetail: React.FC<Props> = ({ misuseCase, reviewerId, onBa
             </div>
           )}
         </div>
+
+        {/* SIM status: suspend / deactivate / reactivate from the case */}
+        <div style={{ ...cardStyle, padding: '18px 20px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+          <div style={{ fontSize: '15px', fontWeight: 700, color: C.text }}>SIM status</div>
+          {!detail ? (
+            <div style={{ fontSize: '12.5px', color: C.faint }}>Loading…</div>
+          ) : !detail.simCardId || !detail.simStatus ? (
+            <div style={{ fontSize: '12.5px', color: C.muted, lineHeight: 1.5 }}>
+              This number is not in the SIM inventory, so it can't be suspended from here.
+            </div>
+          ) : (
+            <>
+              {(() => {
+                const s = SIM_STATUS[detail.simStatus] ?? { label: detail.simStatus, color: C.muted, Icon: Info };
+                return (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', color: s.color, fontSize: '13.5px', fontWeight: 700 }}>
+                      <s.Icon size={15} /> {s.label}
+                    </span>
+                    {detail.iccid && (
+                      <span style={{ fontSize: '12px', color: C.faint, fontFamily: "'JetBrains Mono', 'Fira Code', monospace" }}>{detail.iccid}</span>
+                    )}
+                  </div>
+                );
+              })()}
+              {(detail.simStatus === 'Active' || detail.simStatus === 'Suspended') && (
+                <>
+                  <div style={{ fontSize: '12.5px', color: C.muted, lineHeight: 1.5 }}>
+                    {detail.simStatus === 'Active'
+                      ? 'Suspend the SIM while you investigate, or deactivate it if the misuse is confirmed. Deactivation is final.'
+                      : 'The SIM is suspended. Reactivate it if the case was a false alarm, or deactivate it for good.'}
+                  </div>
+                  <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+                    {detail.simStatus === 'Active' ? (
+                      <button onClick={() => { setSimMessage(''); setSimAction('Suspended'); }} style={buttonStyle('secondary')}>
+                        <CirclePause size={15} /> Suspend SIM
+                      </button>
+                    ) : (
+                      <button onClick={() => { setSimMessage(''); setSimAction('Active'); }} style={buttonStyle('secondary')}>
+                        <RotateCcw size={15} /> Reactivate
+                      </button>
+                    )}
+                    <button onClick={() => { setSimMessage(''); setSimAction('Deactivated'); }} style={buttonStyle('danger')}>
+                      <Ban size={15} /> Deactivate
+                    </button>
+                  </div>
+                </>
+              )}
+              {detail.simStatus === 'Deactivated' && (
+                <div style={{ fontSize: '12.5px', color: C.muted }}>This SIM has been permanently taken out of service.</div>
+              )}
+              {simMessage && <div role="status" style={{ fontSize: '12.5px', color: C.textSoft }}>{simMessage}</div>}
+
+              <div style={{ borderTop: `1px solid ${C.rowBorder}`, paddingTop: '10px' }}>
+                <div style={{ fontSize: '12px', fontWeight: 700, color: C.faint, textTransform: 'uppercase', letterSpacing: '0.6px', marginBottom: '6px' }}>
+                  Recent actions on this SIM
+                </div>
+                {simHistory === null ? (
+                  <div style={{ fontSize: '12.5px', color: C.faint }}>Loading…</div>
+                ) : simHistory.length === 0 ? (
+                  <div style={{ fontSize: '12.5px', color: C.faint }}>None recorded yet.</div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    {simHistory.map((h) => (
+                      <div key={h.auditId} style={{ fontSize: '12.5px', lineHeight: 1.45 }}>
+                        <div style={{ color: C.text, fontWeight: 600 }}>{actionLabel(h.action)}</div>
+                        <div style={{ color: C.muted }}>{formatWhen(h.occurredAt)} · {h.actorName ?? 'System'}</div>
+                        {h.reason && <div style={{ color: C.textSoft }}>“{h.reason}”</div>}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+        </div>
       </div>
+
+      {simAction && detail?.simCardId && (
+        <SimStatusDialog
+          sim={{ simCardId: detail.simCardId, phone: misuseCase.simRef, iccid: detail.iccid, holder: detail.subscriberName }}
+          action={simAction}
+          adminId={reviewerId}
+          context={`Misuse case ${formatPeriod(misuseCase.startDate, misuseCase.endDate)} (${misuseCase.misuseTypes.map(misuseTypeLabel).join(', ')})`}
+          onCancel={() => setSimAction(null)}
+          onDone={(m) => { setSimAction(null); setSimMessage(m); reload(); }}
+        />
+      )}
     </div>
   );
 };

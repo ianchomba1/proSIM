@@ -28,11 +28,13 @@ namespace ProSim.Api.Controllers
 
         private readonly ProSimDbContext _db;
         private readonly ILogger<EmployeesController> _logger;
+        private readonly AuditLog _audit;
 
-        public EmployeesController(ProSimDbContext db, ILogger<EmployeesController> logger)
+        public EmployeesController(ProSimDbContext db, ILogger<EmployeesController> logger, AuditLog audit)
         {
             _db = db;
             _logger = logger;
+            _audit = audit;
         }
 
         private static DateOnly Today => DateOnly.FromDateTime(DateTime.UtcNow.AddHours(3));   // Nairobi date
@@ -81,6 +83,9 @@ namespace ProSim.Api.Controllers
 
             var employee = NewEmployee(clean, dto.AddedBy);
             _db.Employees.Add(employee);
+            await _audit.RecordAsync(dto.AddedBy, AuditLog.Actions.EmployeeAdded, "Employee", employee.EmployeeId.ToString(),
+                $"{employee.FullName} ({employee.StaffNumber})",
+                $"Added {employee.FullName} ({employee.StaffNumber}, {employee.Department}) to the staff list.", ct: ct);
             await _db.SaveChangesAsync(ct);
             _logger.LogInformation("Employee {Staff} added", employee.StaffNumber);
             return Ok(new { message = $"{employee.FullName} ({employee.StaffNumber}) added to the staff list.", employee = ToDto(employee, null, null) });
@@ -182,7 +187,12 @@ namespace ProSim.Api.Controllers
             }
 
             _db.Employees.AddRange(toAdd.Select(c => NewEmployee(c, addedBy)));
-            await _db.SaveChangesAsync(ct);   // one transaction: all rows or none
+            if (toAdd.Count > 0)
+                await _audit.RecordAsync(addedBy, AuditLog.Actions.EmployeesImported, "Employee", null, Path.GetFileName(file.FileName),
+                    $"Imported {toAdd.Count:N0} employee(s) from {Path.GetFileName(file.FileName)}" +
+                    (skipped.Count > 0 ? $"; {skipped.Count:N0} already listed were skipped." : "."),
+                    details: new { added = toAdd.Count, skipped = skipped.Count }, ct: ct);
+            await _db.SaveChangesAsync(ct);   // one transaction: all rows (and the audit entry) or none
             _logger.LogInformation("Employee import {File}: {Added} added, {Skipped} skipped", file.FileName, toAdd.Count, skipped.Count);
 
             var msg = toAdd.Count == 0

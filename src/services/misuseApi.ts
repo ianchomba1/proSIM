@@ -65,6 +65,11 @@ export interface SimMisuseDetail {
   tier: string | null;
   subscriberName: string | null;
   department: string | null;
+  /** The SIM card record, when the SIM is in the inventory. */
+  simCardId: string | null;
+  iccid: string | null;
+  simStatus: 'InStock' | 'Active' | 'Suspended' | 'Deactivated' | null;
+  simStatusChangedAt: string | null;
   usage: SimUsageDay[];
   alerts: MisuseAlert[];
 }
@@ -115,8 +120,11 @@ export const reviewAlerts = (alertIds: string[], status: ReviewStatus, note?: st
     body: JSON.stringify({ alertIds, status, note: note || null, reviewerId: reviewerId || null }),
   });
 
-export const runMisuseScoring = (from?: string, to?: string) =>
-  request<RunResult>("/run", { method: "POST", body: JSON.stringify({ from: from || null, to: to || null }) });
+export const runMisuseScoring = (from?: string, to?: string, requestedBy?: string) =>
+  request<RunResult>("/run", {
+    method: "POST",
+    body: JSON.stringify({ from: from || null, to: to || null, requestedBy: requestedBy || null }),
+  });
 
 // ---- display helpers ----
 

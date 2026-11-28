@@ -13,7 +13,9 @@ namespace ProSim.Api.Controllers
     ///   POST   /api/simcards/import    multipart: file (CSV), batchReference (used for rows without one), addedBy.
     ///                                  All rows are checked first; if any row has a problem nothing is saved.
     ///                                  Rows whose ICCID is already recorded are skipped.
-    ///   DELETE /api/simcards/{id}      remove a SIM that is still in stock (e.g. entered by mistake)
+    ///   DELETE /api/simcards/{id}?removedBy=   remove a SIM that is still in stock (e.g. entered by mistake)
+    ///   POST   /api/simcards/{id}/status       { status: Suspended | Deactivated | Active, reason, changedBy, context? }
+    /// Every change is recorded in the audit log (see AuditController).
     /// NOTE: like the other admin endpoints this is not yet protected by authentication; addedBy, when given,
     /// must belong to an Administrator account.
     /// </summary>
@@ -27,14 +29,19 @@ namespace ProSim.Api.Controllers
 
         private readonly ProSimDbContext _db;
         private readonly ILogger<SimCardsController> _logger;
+        private readonly AuditLog _audit;
 
-        public SimCardsController(ProSimDbContext db, ILogger<SimCardsController> logger)
+        public SimCardsController(ProSimDbContext db, ILogger<SimCardsController> logger, AuditLog audit)
         {
             _db = db;
             _logger = logger;
+            _audit = audit;
         }
 
         public record AddSimDto(string? Iccid, string? Phone, string? BatchReference, Guid? AddedBy);
+
+        /// <summary>Status: Suspended, Deactivated or Active (to reactivate a suspended SIM).</summary>
+        public record ChangeStatusDto(string? Status, string? Reason, Guid? ChangedBy, string? Context);
 
         public record SimCardDto(Guid SimCardId, string Iccid, string Phone, string Status, string? BatchReference,
             DateTime ReceivedAt, string? AddedByName, string? AssignedTo, string? AssignedStaffNumber,
@@ -85,6 +92,8 @@ namespace ProSim.Api.Controllers
 
             var sim = NewSim(clean, dto.AddedBy);
             _db.SimCards.Add(sim);
+            await _audit.RecordAsync(dto.AddedBy, AuditLog.Actions.SimAdded, "SimCard", sim.SimCardId.ToString(), sim.Phone,
+                $"Added SIM {sim.Iccid} ({sim.Phone}) to stock.", details: new { sim.Iccid, sim.BatchReference }, ct: ct);
             await _db.SaveChangesAsync(ct);
             _logger.LogInformation("SIM {Iccid} added to stock", sim.Iccid);
             return Ok(new { message = $"SIM {sim.Iccid} ({sim.Phone}) added to stock." });
@@ -170,7 +179,12 @@ namespace ProSim.Api.Controllers
             }
 
             _db.SimCards.AddRange(toAdd.Select(c => NewSim(c, addedBy)));
-            await _db.SaveChangesAsync(ct);   // one transaction: all rows or none
+            if (toAdd.Count > 0)
+                await _audit.RecordAsync(addedBy, AuditLog.Actions.SimsImported, "SimCard", null, Path.GetFileName(file.FileName),
+                    $"Imported {toAdd.Count:N0} SIM card(s) from {Path.GetFileName(file.FileName)}" +
+                    (skipped.Count > 0 ? $"; {skipped.Count:N0} already recorded were skipped." : "."),
+                    details: new { added = toAdd.Count, skipped = skipped.Count, batches = toAdd.Select(c => c.BatchReference).Distinct() }, ct: ct);
+            await _db.SaveChangesAsync(ct);   // one transaction: all rows (and the audit entry) or none
             _logger.LogInformation("SIM import {File}: {Added} added, {Skipped} skipped", file.FileName, toAdd.Count, skipped.Count);
 
             var msg = toAdd.Count == 0
@@ -180,16 +194,103 @@ namespace ProSim.Api.Controllers
         }
 
         [HttpDelete("{id}")]
-        public async Task<IActionResult> Remove(Guid id, CancellationToken ct)
+        public async Task<IActionResult> Remove(Guid id, [FromQuery] Guid? removedBy = null, CancellationToken ct = default)
         {
+            if (await NotAdmin(removedBy, ct))
+                return BadRequest(new { message = "SIM cards must be removed by an administrator account." });
             var sim = await _db.SimCards.FindAsync(new object[] { id }, ct);
             if (sim == null) return NotFound(new { message = "SIM card not found." });
             if (sim.Status != SimCard.InStock || await _db.RegistrationApplications.AnyAsync(a => a.SimCardId == id, ct))
                 return Conflict(new { message = "Only SIM cards still in stock and never issued can be removed." });
             _db.SimCards.Remove(sim);
+            await _audit.RecordAsync(removedBy, AuditLog.Actions.SimRemoved, "SimCard", sim.SimCardId.ToString(), sim.Phone,
+                $"Removed SIM {sim.Iccid} ({sim.Phone}) from stock.", details: new { sim.Iccid, sim.BatchReference }, ct: ct);
             await _db.SaveChangesAsync(ct);
             return Ok(new { message = $"SIM {sim.Iccid} removed from stock." });
         }
+
+        /// <summary>
+        /// Take an issued SIM out of service or put it back:
+        ///   Active    -> Suspended or Deactivated
+        ///   Suspended -> Active (reactivate) or Deactivated
+        /// Deactivation is final. A reason is required to suspend or deactivate. Every change is written to the audit log.
+        /// </summary>
+        [HttpPost("{id}/status")]
+        public async Task<IActionResult> ChangeStatus(Guid id, [FromBody] ChangeStatusDto dto, CancellationToken ct)
+        {
+            var target = dto.Status?.Trim() switch
+            {
+                "Suspended" => SimCard.Suspended,
+                "Deactivated" => SimCard.Deactivated,
+                "Active" => SimCard.Active,
+                _ => null,
+            };
+            if (target == null)
+                return BadRequest(new { message = "Status must be Suspended, Deactivated or Active." });
+            if (await NotAdmin(dto.ChangedBy, ct))
+                return BadRequest(new { message = "Only an administrator account can change a SIM's status." });
+            var reason = dto.Reason?.Trim();
+            if (target != SimCard.Active && (reason == null || reason.Length < 3))
+                return BadRequest(new { message = $"Give a reason for {(target == SimCard.Suspended ? "suspending" : "deactivating")} the SIM (at least 3 characters)." });
+            if (reason is { Length: > 1000 })
+                return BadRequest(new { message = "The reason must be at most 1,000 characters." });
+
+            var sim = await _db.SimCards.FindAsync(new object[] { id }, ct);
+            if (sim == null) return NotFound(new { message = "SIM card not found." });
+
+            var from = sim.Status;
+            if (from == target)
+                return Conflict(new { message = $"SIM {sim.Phone} is already {Describe(target)}." });
+            var allowed = (from, target) switch
+            {
+                (SimCard.Active, SimCard.Suspended) or (SimCard.Active, SimCard.Deactivated) => true,
+                (SimCard.Suspended, SimCard.Active) or (SimCard.Suspended, SimCard.Deactivated) => true,
+                _ => false,
+            };
+            if (!allowed)
+                return Conflict(new
+                {
+                    message = from switch
+                    {
+                        SimCard.InStock => $"SIM {sim.Phone} is still in stock; only an issued SIM can be suspended or deactivated.",
+                        SimCard.Deactivated => $"SIM {sim.Phone} is deactivated, which is final. Issue a new SIM if the holder needs one.",
+                        _ => $"SIM {sim.Phone} cannot go from {Describe(from)} to {Describe(target)}.",
+                    },
+                });
+
+            var now = DateTime.UtcNow;
+            sim.Status = target;
+            sim.UpdatedAt = now;
+            var holder = await _db.RegistrationApplications.AsNoTracking()
+                .Where(a => a.SimCardId == id && a.ApplicationStatus == "Approved")
+                .Select(a => a.ApplicantFullName ?? (a.Subscriber != null ? a.Subscriber.FullName : null))
+                .FirstOrDefaultAsync(ct);
+
+            var (action, verb) = target switch
+            {
+                SimCard.Suspended => (AuditLog.Actions.SimSuspended, "Suspended"),
+                SimCard.Deactivated => (AuditLog.Actions.SimDeactivated, "Deactivated"),
+                _ => (AuditLog.Actions.SimReactivated, "Reactivated"),
+            };
+            await _audit.RecordAsync(dto.ChangedBy, action, "SimCard", sim.SimCardId.ToString(), sim.Phone,
+                $"{verb} SIM {sim.Phone}{(holder != null ? $" held by {holder}" : "")}.", reason,
+                new { from, to = target, sim.Iccid, holder, context = string.IsNullOrWhiteSpace(dto.Context) ? null : dto.Context.Trim() }, ct);
+            await _db.SaveChangesAsync(ct);   // the status change and its audit entry together
+            _logger.LogInformation("SIM {Phone} {From} -> {To}", sim.Phone, from, target);
+
+            return Ok(new
+            {
+                message = $"{verb} SIM {sim.Phone}.",
+                simCard = new { sim.SimCardId, sim.Iccid, sim.Phone, sim.Status, sim.UpdatedAt },
+            });
+        }
+
+        private static string Describe(string status) => status switch
+        {
+            SimCard.InStock => "in stock",
+            SimCard.Active => "active",
+            _ => status.ToLowerInvariant(),
+        };
 
         private async Task<bool> NotAdmin(Guid? userId, CancellationToken ct) =>
             userId is Guid uid && !await _db.Users.AnyAsync(u => u.Id == uid && u.Role == "Administrator", ct);

@@ -8,7 +8,6 @@ import {
   ShieldCheck,
   LogOut,
   Smartphone,
-  Copy,
   Check,
   AlertCircle,
   Upload,
@@ -31,8 +30,8 @@ interface SimRegistrationPortalProps {
 }
 
 export const SimRegistrationPortal: React.FC<SimRegistrationPortalProps> = ({
-  userName = 'Jane Doe',
-  userEmail = 'j.doe@telecom.org',
+  userName = '',
+  userEmail = '',
   onSignOut,
   theme = 'light',
   onToggleTheme
@@ -58,11 +57,11 @@ export const SimRegistrationPortal: React.FC<SimRegistrationPortalProps> = ({
   const initials = getInitials(userName, userEmail);
 
   // Form State for Subscriber Details
-  const [fullName, setFullName] = useState(userName !== 'Administrative User' ? userName : 'Jane Doe');
-  const [institutionalId, setInstitutionalId] = useState('EP-8924-X');
-  const [dob, setDob] = useState('1995-08-15');
-  const [department, setDepartment] = useState('Network Operations');
-  const [contactPhone, setContactPhone] = useState('+254 712 345 678');
+  // Starts empty except the name, which comes from the signed-in account (the user corrects it to match their ID).
+  const [fullName, setFullName] = useState(userName !== 'Administrative User' ? userName : '');
+  const [institutionalId, setInstitutionalId] = useState('');
+  const [dob, setDob] = useState('');
+  const [department, setDepartment] = useState('');
   const [nationalIdNumber, setNationalIdNumber] = useState('');
 
   // Verification Step State (OCR of Kenyan National ID)
@@ -82,16 +81,19 @@ export const SimRegistrationPortal: React.FC<SimRegistrationPortalProps> = ({
     return () => { if (idPreview) URL.revokeObjectURL(idPreview); };
   }, [idPreview]);
 
-  // Toast / Copy notification state
-  const [copied, setCopied] = useState(false);
   const [submissionError, setSubmissionError] = useState('');
+  const [submittedMessage, setSubmittedMessage] = useState('');
 
   // Handle Step Navigation
   const [step1Error, setStep1Error] = useState('');
   const handleProceedToVerification = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!fullName.trim() || !nationalIdNumber.trim() || !dob.trim()) {
-      setStep1Error('Full legal name, National ID number and date of birth are required for ID verification.');
+    const missing = ([
+      ['full legal name', fullName], ['National ID number', nationalIdNumber], ['staff ID', institutionalId],
+      ['date of birth', dob], ['department', department],
+    ] as const).filter(([, v]) => !v.trim()).map(([label]) => label);
+    if (missing.length > 0) {
+      setStep1Error(`Please fill in your ${missing.join(', ')}.`);
       return;
     }
     if (!/^\d{7,9}$/.test(nationalIdNumber.replace(/\s/g, ''))) {
@@ -166,13 +168,12 @@ export const SimRegistrationPortal: React.FC<SimRegistrationPortalProps> = ({
         institutionalId,
         dateOfBirth: dob,
         department,
-        contactPhone,
         userEmail,
-        iccid: '8925400192837465192F',
         nationalIdNumber,
         verificationToken: verificationToken ?? '',
       });
       if (res.success) {
+        setSubmittedMessage(res.message || 'Application submitted. An administrator will review it and issue your SIM card.');
         setIsCompleted(true);
       } else {
         setSubmissionError(res.message || 'Submission failed. Please check network connection.');
@@ -183,12 +184,6 @@ export const SimRegistrationPortal: React.FC<SimRegistrationPortalProps> = ({
     } finally {
       setIsVerifying(false);
     }
-  };
-
-  const copyIccid = () => {
-    navigator.clipboard.writeText('8925400192837465192F');
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
   };
 
   const inputStyle: React.CSSProperties = {
@@ -567,7 +562,6 @@ export const SimRegistrationPortal: React.FC<SimRegistrationPortalProps> = ({
                           type="text"
                           value={fullName}
                           onChange={(e) => setFullName(e.target.value)}
-                          placeholder="Jane Doe"
                           style={inputStyle}
                           required
                         />
@@ -583,7 +577,6 @@ export const SimRegistrationPortal: React.FC<SimRegistrationPortalProps> = ({
                           inputMode="numeric"
                           value={nationalIdNumber}
                           onChange={(e) => setNationalIdNumber(e.target.value.replace(/[^\d]/g, ''))}
-                          placeholder="e.g. 12345678"
                           maxLength={9}
                           style={inputStyle}
                           required
@@ -599,7 +592,6 @@ export const SimRegistrationPortal: React.FC<SimRegistrationPortalProps> = ({
                           type="text"
                           value={institutionalId}
                           onChange={(e) => setInstitutionalId(e.target.value)}
-                          placeholder="EP-8924-X"
                           style={inputStyle}
                           required
                         />
@@ -628,22 +620,6 @@ export const SimRegistrationPortal: React.FC<SimRegistrationPortalProps> = ({
                           type="text"
                           value={department}
                           onChange={(e) => setDepartment(e.target.value)}
-                          placeholder="Network Operations"
-                          style={inputStyle}
-                          required
-                        />
-                      </div>
-
-                      {/* Contact Phone */}
-                      <div>
-                        <label style={labelStyle}>
-                          Contact MSISDN
-                        </label>
-                        <input
-                          type="text"
-                          value={contactPhone}
-                          onChange={(e) => setContactPhone(e.target.value)}
-                          placeholder="+254 712 345 678"
                           style={inputStyle}
                           required
                         />
@@ -689,7 +665,7 @@ export const SimRegistrationPortal: React.FC<SimRegistrationPortalProps> = ({
                         Take or upload a photo of the front of your Kenyan National ID
                       </div>
                       <div style={{ fontSize: '12.5px', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-                        Optical neural parsing matches the photo against the legal name, ID serial, and birth date entered. The image is processed in sovereign memory and never persisted.
+                        The name, ID number and date of birth on the card are read and checked against what you entered. The photo is only used for this check and is not stored.
                       </div>
                     </div>
 
@@ -855,10 +831,6 @@ export const SimRegistrationPortal: React.FC<SimRegistrationPortalProps> = ({
                         <div style={{ fontSize: '12px', color: 'var(--text-muted)', fontWeight: 600 }}>Department</div>
                         <div style={{ fontSize: '14.5px', color: 'var(--text-primary)', fontWeight: 700, marginTop: '2px' }}>{department}</div>
                       </div>
-                      <div style={{ background: 'var(--card-bg-elevated)', padding: '14px 18px', borderRadius: '10px', border: '1px solid var(--card-border)' }}>
-                        <div style={{ fontSize: '12px', color: 'var(--text-muted)', fontWeight: 600 }}>Contact MSISDN</div>
-                        <div style={{ fontSize: '14.5px', color: 'var(--text-primary)', fontWeight: 700, marginTop: '2px' }}>{contactPhone}</div>
-                      </div>
                     </div>
                   </div>
                 )}
@@ -900,7 +872,7 @@ export const SimRegistrationPortal: React.FC<SimRegistrationPortalProps> = ({
                     lineHeight: 1.6,
                     margin: 0
                   }}>
-                    All subscriber SIM registrations must comply with Enterprise Telecom Policy v2.4. Encrypted payloads are verified via hardware root of trust.
+                    Only employees on your company's staff list can apply, once each. Your details must match your National ID; an administrator then reviews the application and issues your SIM card.
                   </p>
                 </div>
 
@@ -1092,10 +1064,10 @@ export const SimRegistrationPortal: React.FC<SimRegistrationPortalProps> = ({
             </div>
 
             <h2 style={{ fontSize: '24px', fontWeight: 800, color: 'var(--text-primary)', margin: '0 0 8px 0', fontFamily: "'Plus Jakarta Sans', sans-serif" }}>
-              SIM Provisioned Successfully!
+              Application Submitted
             </h2>
             <p style={{ color: 'var(--text-secondary)', fontSize: '14px', margin: '0 0 28px 0' }}>
-              Your enterprise eSIM/Network Identifier has been activated and linked to <strong>{fullName}</strong>.
+              {submittedMessage}
             </p>
 
             {/* SIM Card Details Badge */}
@@ -1112,7 +1084,7 @@ export const SimRegistrationPortal: React.FC<SimRegistrationPortalProps> = ({
                 <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                   <Smartphone size={24} color="var(--accent-green)" />
                   <span style={{ fontSize: '15px', fontWeight: 700, color: 'var(--text-primary)', fontFamily: "'Plus Jakarta Sans', sans-serif" }}>
-                    PRO-SIM Network Card
+                    Company SIM application
                   </span>
                 </div>
                 <span style={{
@@ -1125,18 +1097,14 @@ export const SimRegistrationPortal: React.FC<SimRegistrationPortalProps> = ({
                   border: '1px solid var(--card-border)',
                   fontFamily: "'Plus Jakarta Sans', sans-serif"
                 }}>
-                  ● ACTIVE NETWORK
+                  ● AWAITING APPROVAL
                 </span>
               </div>
 
               <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: '16px', fontSize: '13px' }}>
                 <div>
-                  <span style={{ color: 'var(--text-muted)', display: 'block', fontSize: '11.5px', fontWeight: 600 }}>ICCID NUMBER</span>
-                  <span style={{ color: 'var(--accent-green)', fontWeight: 700, fontFamily: 'monospace', fontSize: '14px' }}>8925400192837465192F</span>
-                </div>
-                <div>
-                  <span style={{ color: 'var(--text-muted)', display: 'block', fontSize: '11.5px', fontWeight: 600 }}>ASSIGNED MSISDN</span>
-                  <span style={{ color: 'var(--text-primary)', fontWeight: 600 }}>{contactPhone}</span>
+                  <span style={{ color: 'var(--text-muted)', display: 'block', fontSize: '11.5px', fontWeight: 600 }}>APPLICANT</span>
+                  <span style={{ color: 'var(--text-primary)', fontWeight: 600 }}>{fullName}</span>
                 </div>
                 <div>
                   <span style={{ color: 'var(--text-muted)', display: 'block', fontSize: '11.5px', fontWeight: 600 }}>DEPARTMENT</span>
@@ -1149,46 +1117,9 @@ export const SimRegistrationPortal: React.FC<SimRegistrationPortalProps> = ({
               </div>
             </div>
 
-            <div style={{ display: 'flex', gap: '14px', justifyContent: 'center', flexWrap: 'wrap' }}>
-              <button
-                onClick={copyIccid}
-                style={{
-                  backgroundColor: 'var(--accent-green-dim)',
-                  color: 'var(--text-primary)',
-                  border: '1px solid var(--card-border)',
-                  borderRadius: '9999px',
-                  padding: '10px 20px',
-                  fontSize: '13px',
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  fontFamily: "'Plus Jakarta Sans', sans-serif"
-                }}
-              >
-                {copied ? <Check size={16} color="var(--accent-green)" /> : <Copy size={16} />}
-                <span>{copied ? 'Copied ICCID' : 'Copy ICCID'}</span>
-              </button>
-
-              <button
-                onClick={() => setIsCompleted(false)}
-                style={{
-                  backgroundColor: 'var(--btn-primary-bg)',
-                  color: 'var(--btn-primary-text)',
-                  border: 'none',
-                  borderRadius: '9999px',
-                  padding: '10px 22px',
-                  fontSize: '13px',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                  boxShadow: '0 4px 14px var(--accent-glow)',
-                  fontFamily: "'Plus Jakarta Sans', sans-serif"
-                }}
-              >
-                Register Another SIM
-              </button>
-            </div>
+            <p style={{ color: 'var(--text-muted)', fontSize: '12.5px', margin: 0 }}>
+              Your SIM card number and phone number are assigned when the application is approved.
+            </p>
           </div>
         )}
       </main>

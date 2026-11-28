@@ -39,6 +39,7 @@ builder.Services.AddHttpClient("MlService", client =>
     client.Timeout = TimeSpan.FromSeconds(120);
 });
 builder.Services.AddScoped<MisuseScoringService>();
+builder.Services.AddScoped<AuditLog>();
 
 // CORS policy for React Frontend
 builder.Services.AddCors(options =>
@@ -342,6 +343,33 @@ CREATE TABLE IF NOT EXISTS ""CdrImports"" (
     ""Warnings"" TEXT NOT NULL,
     ""AlertsSaved"" INTEGER
 );
+CREATE TABLE IF NOT EXISTS ""AuditLog"" (
+    ""AuditId"" UUID PRIMARY KEY,
+    ""OccurredAt"" TIMESTAMPTZ NOT NULL DEFAULT now(),
+    ""ActorUserId"" UUID,
+    ""ActorName"" VARCHAR(150),
+    ""Action"" VARCHAR(50) NOT NULL,
+    ""EntityType"" VARCHAR(50) NOT NULL,
+    ""EntityId"" VARCHAR(100),
+    ""EntityLabel"" VARCHAR(200),
+    ""Summary"" TEXT NOT NULL,
+    ""Reason"" TEXT,
+    ""Details"" TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_auditlog_time ON ""AuditLog"" (""OccurredAt"" DESC);
+CREATE INDEX IF NOT EXISTS ix_auditlog_entity ON ""AuditLog"" (""EntityType"", ""EntityId"");
+CREATE INDEX IF NOT EXISTS ix_auditlog_action ON ""AuditLog"" (""Action"");
+-- The audit log is append-only: entries can be added but never changed, deleted or truncated.
+CREATE OR REPLACE FUNCTION auditlog_append_only() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION 'AuditLog is append-only: entries cannot be changed or deleted';
+END $$;
+DROP TRIGGER IF EXISTS trg_auditlog_no_change ON ""AuditLog"";
+CREATE TRIGGER trg_auditlog_no_change BEFORE UPDATE OR DELETE ON ""AuditLog""
+    FOR EACH ROW EXECUTE FUNCTION auditlog_append_only();
+DROP TRIGGER IF EXISTS trg_auditlog_no_truncate ON ""AuditLog"";
+CREATE TRIGGER trg_auditlog_no_truncate BEFORE TRUNCATE ON ""AuditLog""
+    FOR EACH STATEMENT EXECUTE FUNCTION auditlog_append_only();
 ";
         dbContext.Database.ExecuteSqlRaw(createTablesSql);
         logger.LogInformation("Database verified: users, registration and misuse-detection tables are in place.");

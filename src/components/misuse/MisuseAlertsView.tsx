@@ -82,7 +82,7 @@ export const MisuseAlertsView: React.FC<Props> = ({ reviewerId }) => {
     setRunning(true);
     setRunMessage('');
     try {
-      const r = await runMisuseScoring();
+      const r = await runMisuseScoring(undefined, undefined, reviewerId);
       setRunMessage(`Scored ${formatDay(r.to, true)}: ${r.sims} SIMs, ${r.alertsSaved} alert(s) in ${Math.round(r.seconds)}s.`);
       refresh();
     } catch (e) {

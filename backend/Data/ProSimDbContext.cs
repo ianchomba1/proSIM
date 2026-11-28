@@ -22,6 +22,9 @@ namespace ProSim.Api.Data
         public DbSet<MisuseAlert> MisuseAlerts { get; set; } = null!;
         public DbSet<CdrImport> CdrImports { get; set; } = null!;
 
+        // Administrator actions (append-only)
+        public DbSet<AuditLogEntry> AuditLog { get; set; } = null!;
+
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             base.OnModelCreating(modelBuilder);

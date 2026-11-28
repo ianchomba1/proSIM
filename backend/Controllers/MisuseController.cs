@@ -23,12 +23,14 @@ namespace ProSim.Api.Controllers
         private readonly ProSimDbContext _db;
         private readonly MisuseScoringService _scoring;
         private readonly IHttpClientFactory _httpFactory;
+        private readonly AuditLog _audit;
 
-        public MisuseController(ProSimDbContext db, MisuseScoringService scoring, IHttpClientFactory httpFactory)
+        public MisuseController(ProSimDbContext db, MisuseScoringService scoring, IHttpClientFactory httpFactory, AuditLog audit)
         {
             _db = db;
             _scoring = scoring;
             _httpFactory = httpFactory;
+            _audit = audit;
         }
 
         private static int LevelRank(string level) => Array.IndexOf(LevelOrder, level) is var i && i >= 0 ? i : LevelOrder.Length;
@@ -44,9 +46,18 @@ namespace ProSim.Api.Controllers
             var to = dto?.To ?? from;
             if (to < from) return BadRequest(new { message = "'to' is before 'from'." });
             if (to.DayNumber - from.DayNumber > 366) return BadRequest(new { message = "Score at most one year at a time." });
+            if (dto?.RequestedBy is Guid rid && !await _db.Users.AnyAsync(u => u.Id == rid && u.Role == "Administrator", ct))
+                return BadRequest(new { message = "Scoring must be started by an administrator account." });
             try
             {
-                return Ok(await _scoring.RunAsync(from, to, ct));
+                var result = await _scoring.RunAsync(from, to, ct);
+                await _audit.RecordAsync(dto?.RequestedBy, AuditLog.Actions.MisuseScored, "MisuseAlert", null,
+                    from == to ? $"{from:yyyy-MM-dd}" : $"{from:yyyy-MM-dd} to {to:yyyy-MM-dd}",
+                    $"Ran misuse scoring for {result.Sims:N0} SIMs, {(from == to ? $"{from:d MMM yyyy}" : $"{from:d MMM yyyy} to {to:d MMM yyyy}")}: " +
+                    $"{result.AlertsSaved:N0} alert day(s) saved.",
+                    details: new { result.DaysScored, result.AlertsSaved, result.AlertsRemoved, result.AlertCounts, result.ModelVersion }, ct: ct);
+                await _db.SaveChangesAsync(ct);
+                return Ok(result);
             }
             catch (MisuseScoringService.MlUnavailableException ex)
             {
@@ -182,6 +193,8 @@ namespace ProSim.Api.Controllers
                              join sb in _db.Subscribers on ra.SubscriberId equals (Guid?)sb.SubscriberId
                              where s.Phone == simRef || s.Iccid == simRef
                              select new { sb.FullName, sb.Department }).FirstOrDefaultAsync(ct);
+            var card = await _db.SimCards.AsNoTracking().Where(s => s.Phone == simRef || s.Iccid == simRef)
+                .Select(s => new { s.SimCardId, s.Iccid, s.Status, s.UpdatedAt }).FirstOrDefaultAsync(ct);
 
             return Ok(new SimMisuseDetailDto
             {
@@ -189,6 +202,10 @@ namespace ProSim.Api.Controllers
                 Tier = usage.LastOrDefault()?.Tier,
                 SubscriberName = sub?.FullName,
                 Department = sub?.Department,
+                SimCardId = card?.SimCardId,
+                Iccid = card?.Iccid,
+                SimStatus = card?.Status,
+                SimStatusChangedAt = card?.UpdatedAt,
                 Usage = usage.Select(u => new SimUsageDayDto
                 {
                     Date = u.Date, TotalMb = Math.Round(u.TotalMb, 1), OffpeakMb = Math.Round(u.OffpeakMb, 1),
@@ -223,7 +240,15 @@ namespace ProSim.Api.Controllers
                 a.ReviewedAt = dto.Status == "Open" ? null : now;
                 a.UpdatedAt = now;
             }
-            await _db.SaveChangesAsync(ct);
+            var sims = alerts.Select(a => a.SimRef).Distinct().ToList();
+            var first = alerts.Min(a => a.AlertDate);
+            var last = alerts.Max(a => a.AlertDate);
+            var outcome = dto.Status switch { "Confirmed" => "confirmed misuse", "FalseAlarm" => "a false alarm", _ => "open again" };
+            await _audit.RecordAsync(dto.ReviewerId, AuditLog.Actions.AlertsReviewed, "MisuseAlert",
+                sims.Count == 1 ? sims[0] : null, string.Join(", ", sims),
+                $"Marked {alerts.Count} alert day(s) on {string.Join(", ", sims)} ({(first == last ? $"{first:d MMM yyyy}" : $"{first:d MMM} to {last:d MMM yyyy}")}) as {outcome}.",
+                dto.Status == "Open" ? null : dto.Note, new { status = dto.Status, alertIds = ids, from = first, to = last }, ct);
+            await _db.SaveChangesAsync(ct);   // the review and its audit entry together
             return Ok(new { updated = alerts.Count, status = dto.Status });
         }
 

@@ -16,8 +16,8 @@ namespace ProSim.Api.Dtos
         [Required]
         public string Department { get; set; } = string.Empty;
 
-        [Required]
-        public string ContactPhone { get; set; } = string.Empty;
+        /// <summary>Optional: the portal no longer asks for it; the phone on the staff list is used instead.</summary>
+        public string? ContactPhone { get; set; }
 
         public string? UserEmail { get; set; }
 

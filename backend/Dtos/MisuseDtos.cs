@@ -8,6 +8,8 @@ namespace ProSim.Api.Dtos
         public DateOnly? From { get; set; }
         /// <summary>Last day to score (default: same as From).</summary>
         public DateOnly? To { get; set; }
+        /// <summary>The administrator starting the run (users.id), recorded in the audit log.</summary>
+        public Guid? RequestedBy { get; set; }
     }
 
     public class MisuseAlertDto
@@ -80,6 +82,12 @@ namespace ProSim.Api.Dtos
         /// <summary>Subscriber linked through SimCards.Phone or SimCards.Iccid = SimRef, when there is one.</summary>
         public string? SubscriberName { get; set; }
         public string? Department { get; set; }
+        /// <summary>The SIM card record (SimCards.Phone or Iccid = SimRef), when the SIM is in the inventory.</summary>
+        public Guid? SimCardId { get; set; }
+        public string? Iccid { get; set; }
+        /// <summary>InStock, Active, Suspended or Deactivated.</summary>
+        public string? SimStatus { get; set; }
+        public DateTime? SimStatusChangedAt { get; set; }
         public List<SimUsageDayDto> Usage { get; set; } = new();
         public List<MisuseAlertDto> Alerts { get; set; } = new();
     }
